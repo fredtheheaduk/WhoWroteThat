@@ -1,8 +1,18 @@
 node_modules/
+
 .env
 .env.*
+
 __pycache__/
 *.pyc
+
 .vscode/
 .DS_Store
-*.logdata/processed/chunks.jsonl 
+
+*.log
+
+# Generated data
+data/processed/chunks.jsonl
+
+# Large/raw datasets
+data/raw/population/blogtext.csv

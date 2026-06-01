@@ -1,95 +1,154 @@
-#raw files
- #  ↓
-#preprocessing (YOU)
- #  ↓
-#clean 200-word chunks + author labels
-  # ↓
-#tokenizer (BERT later)
- #  ↓
-#embeddings
-
 import numpy as np
-import os
-import json
 import pandas as pd
-
-def load_data():
-    df = pd.read_csv("data/raw/population/blogtext.csv")
-    df = df[["authorId", "text"]]   # do it once here
-    return df
+from sqlalchemy import create_engine
 
 
+# -----------------------------
+# DB CONNECTION
+# -----------------------------
+def get_engine():
+
+    username = "postgres"
+    password = "Colour2002!"
+    host = "localhost"
+    port = "5432"
+    database = "blogs"
+
+    return create_engine(
+        f"postgresql+psycopg2://{username}:{password}@{host}:{port}/{database}"
+    )
+
+
+# -----------------------------
+# LOAD FROM POSTGRES
+# -----------------------------
+def load_data(engine):
+
+    query = """
+    SELECT authorid, text
+    FROM blogtext
+    """
+
+    return pd.read_sql(query, engine)
+
+
+# -----------------------------
+# PREPROCESSING
+# -----------------------------
 def filter_valid_text(df):
-    # remove null
+
     df = df.dropna(subset=["text"])
-
-    # strip whitespace
-    df["text"] = df["text"].str.strip()
-
-    # remove empty
+    df["text"] = df["text"].astype(str).str.strip()
     df = df[df["text"] != ""]
-
-    # remove very short texts
     df = df[df["text"].str.split().str.len() >= 5]
 
     return df
 
 
 def filter_authors(df, min_posts):
-    df = df.groupby("authorId").filter(lambda x: len(x) >= min_posts)
-    return df
+
+    return df.groupby("authorid").filter(lambda x: len(x) >= min_posts)
 
 
+# -----------------------------
+# CHUNKING
+# -----------------------------
 def chunk_text(text, chunk_word_count=200, overlap=0.25):
+
     words = text.split()
 
-    # compute step size
     step = int(chunk_word_count * (1 - overlap))
-    step = max(1, step)  # safety guard
+    step = max(1, step)
 
     chunks = []
 
     for i in range(0, len(words), step):
+
         chunk_words = words[i:i + chunk_word_count]
 
-        # discard tiny chunks
         if len(chunk_words) < 50:
             continue
 
-        chunk = " ".join(chunk_words)
-        chunks.append(chunk)
+        chunks.append(" ".join(chunk_words))
 
     return chunks
 
 
-def save_jsonl(dataset, path="data/processed/chunks.jsonl"):
-    with open(path, "w", encoding="utf-8") as f:
-        for item in dataset:
-            f.write(json.dumps(item) + "\n")
-    
+# -----------------------------
+# BUILD CHUNKS DATASET
+# -----------------------------
+def build_chunks(df):
 
-def main():
+    rows = []
+    total = len(df)
 
-    df = load_data()
-    df = filter_valid_text(df)
-    df = filter_authors(df, 10)
+    print(f"Starting chunking for {total} rows...")
 
-    for _, row in df.iterrows():
+    chunk_id = 0  # global chunk counter
 
-        save_author(row["authorId"])
+    for i, row in enumerate(df.itertuples(index=False), start=1):
 
-        chunks = chunk_text(row["text"])
+        if i % 1000 == 0:
+            print(f"Processed {i}/{total} rows")
+
+        chunks = chunk_text(row.text)
 
         for c in chunks:
 
-            save_blog_chunk(
-                author_id=row["authorId"],
-                text=c
-            )
+            rows.append({
+                "chunk_id": chunk_id,
+                "authorid": row.authorid,
+                "text": c
+            })
+
+            chunk_id += 1
+
+    return pd.DataFrame(rows)
+
+
+# -----------------------------
+# SAVE TO POSTGRES
+# -----------------------------
+def save_chunks(engine, df_chunks):
+
+    df_chunks.to_sql(
+        "chunks",
+        engine,
+        if_exists="replace",
+        index=False,
+        method="multi",
+        chunksize=500
+    )
+
+    print(f"Saved {len(df_chunks)} chunks to PostgreSQL")
+
+
+# -----------------------------
+# MAIN PIPELINE
+# -----------------------------
+def main():
+
+    engine = get_engine()
+
+    print("Loading data...", flush=True)
+    df = load_data(engine)
+
+    print("Filtering text...")
+    df = filter_valid_text(df)
+
+    print("Filtering authors...")
+    df = filter_authors(df, 10)
+
+    print("Chunking...")
+    df_chunks = build_chunks(df)
+
+    print(f"Total chunks: {len(df_chunks)}")
+
+    print("Saving to PostgreSQL...")
+    save_chunks(engine, df_chunks)
+
+    print("DONE 🚀")
 
 
 if __name__ == "__main__":
     main()
-
-
-# main method “Only run this code if I execute this file directly from CMD”
